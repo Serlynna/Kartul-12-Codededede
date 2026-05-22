@@ -1,0 +1,296 @@
+/**
+ * ESP32 Temp+Battery Logger - Google Apps Script
+ * Receives temperature and battery data from ESP32 and logs to Google Sheets
+ *
+ * Sheet Columns (5 total):
+ *   A: Timestamp (Google Sheets time)
+ *   B: Temperature (°C)
+ *   C: Battery Voltage (V)
+ *   D: Battery Percent (%)
+ *   E: Local Time (formatted)
+ *
+ * Author: Your Name
+ * Date: 2024
+ */
+
+
+// ==================== CONFIGURATION ====================
+const SHEET_NAME = "Sheet1";        // Change if using different sheet name
+const TIMEZONE = "GMT+7";           // Adjust to your local timezone
+const MAX_ROWS = 5000;              // Auto-cleanup threshold
+
+
+// ==================== MAIN ENTRY POINT ====================
+
+
+function doPost(e) {
+  return handleRequest(e);
+}
+
+
+function doGet(e) {
+  return handleRequest(e);
+}
+
+
+// ==================== CORE HANDLER ====================
+
+
+function handleRequest(e) {
+  try {
+    // Parse incoming data (supports both POST JSON and GET params)
+    var data;
+   
+    if (e.postData && e.postData.contents) {
+      // POST request with JSON body from ESP32
+      data = JSON.parse(e.postData.contents);
+    } else if (e.parameter) {
+      // GET request for testing (optional)
+      data = e.parameter;
+    } else {
+      throw new Error("No data received");
+    }
+   
+    // Validate required fields (only temperature is mandatory)
+    if (data.temperature === undefined) {
+      throw new Error("Missing required field: temperature");
+    }
+   
+    // Get spreadsheet and sheet
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = getOrCreateSheet(ss, SHEET_NAME);
+   
+    // Create timestamps
+    var now = new Date();
+    var localTime = Utilities.formatDate(now, TIMEZONE, "yyyy-MM-dd HH:mm:ss");
+   
+    // Extract and sanitize data
+    var temperature = parseFloat(data.temperature) || 0;
+    var batteryVoltage = parseFloat(data.battery_voltage) || 0;
+    var batteryPercent = parseInt(data.battery_percent) || 0;
+   
+    // Append data row - EXACTLY 5 COLUMNS
+    sheet.appendRow([
+      now,                    // A: Timestamp (Google Sheets Date)
+      temperature,            // B: Temperature (°C)
+      batteryVoltage,         // C: Battery Voltage (V)
+      batteryPercent,         // D: Battery Percent (%)
+      localTime               // E: Formatted local time
+    ]);
+   
+    var rowNum = sheet.getLastRow();
+   
+    // Optional: Auto-cleanup if sheet gets too large
+    if (rowNum > MAX_ROWS) {
+      cleanupOldRows(sheet, MAX_ROWS);
+    }
+   
+    // Optional: Trigger alerts based on sensor values
+    checkAlerts(temperature, batteryVoltage, batteryPercent, rowNum);
+   
+    // Log success
+    Logger.log("✅ Row " + rowNum + ": T=" + temperature + "°C, Bat=" + batteryVoltage + "V (" + batteryPercent + "%)");
+   
+    // Return JSON success response to ESP32
+    return jsonResponse({
+      result: "success",
+      row: rowNum,
+      message: "Logged",
+      ts: localTime
+    });
+   
+  } catch (err) {
+    Logger.log("❌ ERROR: " + err.toString() + " at line " + (err.lineNumber || "unknown"));
+   
+    // Return JSON error response to ESP32
+    return jsonResponse({
+      result: "error",
+      message: err.toString(),
+      line: err.lineNumber
+    }, 500);
+  }
+}
+
+
+// ==================== HELPER FUNCTIONS ====================
+
+
+/**
+ * Get existing sheet or create new one with 5-column headers
+ */
+function getOrCreateSheet(spreadsheet, sheetName) {
+  var sheet = spreadsheet.getSheetByName(sheetName);
+ 
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(sheetName);
+   
+    // Create headers (Row 1) - EXACTLY 5 COLUMNS
+    sheet.getRange("A1:E1").setFontWeight("bold").setBackground("#4a86e8").setFontColor("white");
+    sheet.appendRow(["Timestamp", "Temperature", "Battery Voltage", "Battery Percent", "Local Time"]);
+   
+    // Sub-headers for clarity (Row 2)
+    sheet.appendRow(["(Google Time)", "(°C)", "(Volts)", "(%)", "(yyyy-MM-dd HH:mm:ss)"]);
+    sheet.getRange("A2:E2").setFontStyle("italic").setFontSize(9);
+   
+    sheet.freezeRows(2);  // Freeze header rows
+  }
+ 
+  return sheet;
+}
+
+
+/**
+ * Send clean JSON response
+ */
+function jsonResponse(data, httpCode) {
+  var output = ContentService.createTextOutput(JSON.stringify(data));
+  output.setMimeType(ContentService.MimeType.JSON);
+  return output;
+}
+
+
+/**
+ * Delete old rows keeping header + recent data
+ */
+function cleanupOldRows(sheet, keepRows) {
+  var lastRow = sheet.getLastRow();
+  var headerRows = 2;  // We have 2 header rows
+ 
+  if (lastRow > keepRows + headerRows) {
+    var rowsToDelete = lastRow - keepRows - headerRows;
+    sheet.deleteRows(3, rowsToDelete);  // Delete after headers
+    Logger.log("🧹 Cleaned up " + rowsToDelete + " old rows");
+  }
+}
+
+
+/**
+ * Check sensor values and trigger alerts if needed
+ * (No soil moisture checks - temperature + battery only)
+ */
+function checkAlerts(temp, voltage, percent, rowNum) {
+  var alerts = [];
+ 
+  // 🔋 Critical low battery
+  if (voltage > 0 && voltage < 3.0) {
+    alerts.push("🔴 CRITICAL: Battery " + voltage.toFixed(2) + "V (" + percent + "%)");
+  }
+  // ⚠️ Low battery warning
+  else if (voltage > 0 && voltage < 3.3) {
+    alerts.push("⚠️ Low battery: " + voltage.toFixed(2) + "V (" + percent + "%)");
+  }
+ 
+  // 🌡️ High temperature alert
+  if (temp > 35) {
+    alerts.push("🌡️ High temp: " + temp + "°C");
+  }
+ 
+  // ❄️ Low temperature alert (optional)
+  if (temp < 0) {
+    alerts.push("❄️ Freezing temp: " + temp + "°C");
+  }
+ 
+  // Send email if alerts exist
+  if (alerts.length > 0) {
+    var subject = "📡 ESP32 Alert - Row " + rowNum;
+    var body = alerts.join("\n") + "\n\nView sheet: " + SpreadsheetApp.getActiveSpreadsheet().getUrl();
+   
+    try {
+      MailApp.sendEmail(Session.getActiveUser().getEmail(), subject, body);
+      Logger.log("📧 Alert email sent: " + alerts.join(", "));
+    } catch (e) {
+      Logger.log("⚠️ Could not send email: " + e.toString());
+    }
+  }
+}
+
+
+// ==================== UTILITY FUNCTIONS (Run Manually) ====================
+
+
+/**
+ * Test the script - run from script editor
+ */
+function testScript() {
+  Logger.log("🔍 Testing ESP32 Temp+Battery Logger...");
+ 
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  Logger.log("📁 Spreadsheet: " + ss.getName());
+ 
+  var sheet = getOrCreateSheet(ss, SHEET_NAME);
+  Logger.log("📄 Sheet: " + sheet.getName() + " | Rows: " + sheet.getLastRow());
+ 
+  // Simulate ESP32 data (NO SOIL MOISTURE)
+  var testData = {
+    timestamp: Date.now(),
+    temperature: 24.5,
+    battery_voltage: 3.85,
+    battery_percent: 72
+  };
+ 
+  Logger.log("📦 Test data: " + JSON.stringify(testData));
+  Logger.log("✅ Script ready for temperature + battery logging!");
+}
+
+
+/**
+ * Reset sheet - deletes all data rows (keeps 2 header rows)
+ * ⚠️ Use with caution!
+ */
+function resetSheet() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+  if (!sheet) {
+    Logger.log("Sheet not found - nothing to reset");
+    return;
+  }
+ 
+  var lastRow = sheet.getLastRow();
+  if (lastRow > 2) {
+    sheet.deleteRows(3, lastRow - 2);
+    Logger.log("🗑️ Deleted " + (lastRow - 2) + " data rows");
+  } else {
+    Logger.log("✅ Sheet already empty (headers preserved)");
+  }
+}
+
+
+/**
+ * Export data as CSV (for backup or analysis)
+ */
+function exportToCSV() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+  if (!sheet) return "Sheet not found";
+ 
+  var data = sheet.getDataRange().getValues();
+  var csv = data.map(row => row.slice(0, 5).join(",")).join("\n");  // Only first 5 columns
+ 
+  var blob = Utilities.newBlob(csv, "text/csv", "esp32_temp_battery_export.csv");
+  var file = DriveApp.createFile(blob);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+ 
+  Logger.log("📥 CSV Export Ready: " + file.getDownloadUrl());
+  return file.getDownloadUrl();
+}
+
+
+/**
+ * Create a simple dashboard summary
+ */
+function getDashboardSummary() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+  if (!sheet || sheet.getLastRow() <= 2) {
+    return "No data available yet";
+  }
+ 
+  var data = sheet.getDataRange().getValues();
+  var latest = data[data.length - 1];  // Last row
+ 
+  return {
+    lastUpdate: latest[0],
+    temperature: latest[1] + "°C",
+    batteryVoltage: latest[2] + "V",
+    batteryPercent: latest[3] + "%",
+    localTime: latest[4],
+    totalRecords: data.length - 2  // Exclude 2 header rows
+  };
+}
