@@ -1,0 +1,29 @@
+function doPost(e) {
+  try {
+    // Parse incoming JSON
+    var data = JSON.parse(e.postData.contents);
+   
+    // 🔑 REPLACE WITH YOUR SPREADSHEET ID
+    var sheet = SpreadsheetApp.openById("1F_dW-mwSEfEGaqppvRuvC4zuIArGT8T9QYR4AXp8ecQ").getActiveSheet();
+
+
+    // Extract values (with fallbacks)
+    var timestamp       = new Date();
+    var uptime          = data.uptime || 0;
+    var moisture        = data.moisture || 0;
+    var voltage         = data.voltage || 0;
+    var batteryCapacity = data.battery_capacity || 0;
+    var interval        = data.interval || 0;
+
+
+    // Append to sheet in exact header order
+    sheet.appendRow([timestamp, uptime, moisture, voltage, batteryCapacity, interval]);
+
+
+    return ContentService.createTextOutput(JSON.stringify({status: "success"}))
+      .setMimeType(ContentService.MimeType.JSON);
+  } catch (error) {
+    return ContentService.createTextOutput(JSON.stringify({status: "error", message: error.toString()}))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+}
